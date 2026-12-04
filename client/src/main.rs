@@ -1,17 +1,14 @@
-mod canvas;
-mod git;
-mod graph;
-mod message;
-mod ssh;
-mod state;
-
-use iced::widget::{button, column, container, row, scrollable, text, text_input};
+use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
 use iced::{Element, Length, Task, Theme};
-use message::Message;
-use state::AppState;
+use soulweaver_client::api;
+use soulweaver_client::canvas;
+use soulweaver_client::graph;
+use soulweaver_client::message::Message;
+use soulweaver_client::state::{self, AppState};
 
 fn main() -> iced::Result {
-    iced::application("Remote Git Graph Viewer", update, view)
+    env_logger::init();
+    iced::application("Soulweaver — Git Graph Viewer", update, view)
         .theme(|_| Theme::Dark)
         .window_size((1280.0, 800.0))
         .run()
@@ -19,41 +16,48 @@ fn main() -> iced::Result {
 
 fn update(state: &mut AppState, message: Message) -> Task<Message> {
     match message {
-        Message::HostChanged(v) => {
-            state.host_input = v;
+        Message::ApiUrlChanged(v) => {
+            state.api_url_input = v;
             Task::none()
         }
-        Message::PortChanged(v) => {
-            state.port_input = v;
+        Message::LoadRepos => {
+            state.connection = state::ConnectionState::LoadingRepos;
+            let base = state.api_url_input.clone();
+            Task::perform(
+                async move {
+                    let client = api::ApiClient::new(&base)?;
+                    client.list_repos().await
+                },
+                |result| match result {
+                    Ok(repos) => Message::ReposFetched(repos),
+                    Err(e) => Message::FetchFailed(e.to_string()),
+                },
+            )
+        }
+        Message::ReposFetched(repos) => {
+            let first = repos.first().map(|r| r.id.clone());
+            state.selected_repo = first;
+            state.repos = repos;
+            state.connection = state::ConnectionState::Disconnected;
             Task::none()
         }
-        Message::UserChanged(v) => {
-            state.user_input = v;
-            Task::none()
-        }
-        Message::KeyPathChanged(v) => {
-            state.key_path_input = v;
-            Task::none()
-        }
-        Message::RepoPathChanged(v) => {
-            state.repo_path_input = v;
+        Message::RepoSelected(id) => {
+            state.selected_repo = Some(id);
             Task::none()
         }
         Message::Connect => {
-            state.connection = state::ConnectionState::Connecting;
-
-            let host = state.host_input.clone();
-            let port = state.port_input.clone();
-            let user = state.user_input.clone();
-            let key_path = state.key_path_input.clone();
-            let repo_path = state.repo_path_input.clone();
-
+            let Some(repo_id) = state.selected_repo.clone() else {
+                return Task::none();
+            };
+            state.connection = state::ConnectionState::Fetching;
+            let base = state.api_url_input.clone();
             Task::perform(
                 async move {
-                    ssh::fetch_git_graph(&host, &port, &user, &key_path, &repo_path).await
+                    let client = api::ApiClient::new(&base)?;
+                    client.fetch_graph(&repo_id).await
                 },
                 |result| match result {
-                    Ok((commits, refs)) => Message::FetchCompleted(commits, refs),
+                    Ok(graph) => Message::FetchCompleted(graph.commits, graph.refs),
                     Err(e) => Message::FetchFailed(e.to_string()),
                 },
             )
@@ -64,8 +68,8 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.commits = layout.into_nodes();
             state.refs = refs;
             state.connection = state::ConnectionState::Connected {
-                host: state.host_input.clone(),
-                repo_path: state.repo_path_input.clone(),
+                api_url: state.api_url_input.clone(),
+                repo_id: state.selected_repo.clone().unwrap_or_default(),
             };
             Task::none()
         }
@@ -95,30 +99,20 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
 }
 
 fn view(state: &AppState) -> Element<'_, Message> {
+    let repo_options: Vec<String> = state.repos.iter().map(|r| r.id.clone()).collect();
+
     let connection_form = column![
-        text("Remote Git Graph Viewer").size(20),
+        text("Soulweaver — Git Graph Viewer").size(20),
         row![
-            text("User:"),
-            text_input("user", &state.user_input)
-                .on_input(Message::UserChanged)
-                .width(100),
-            text("@"),
-            text_input("host", &state.host_input)
-                .on_input(Message::HostChanged)
-                .width(150),
-            text(":"),
-            text_input("22", &state.port_input)
-                .on_input(Message::PortChanged)
-                .width(40),
-            text("Key:"),
-            text_input("~/.ssh/id_ed25519", &state.key_path_input)
-                .on_input(Message::KeyPathChanged)
-                .width(150),
+            text("API:"),
+            text_input("http://127.0.0.1:8080", &state.api_url_input)
+                .on_input(Message::ApiUrlChanged)
+                .width(220),
+            button("Load Repos").on_press(Message::LoadRepos).padding([6, 16]),
             text("Repo:"),
-            text_input("/path/to/repo", &state.repo_path_input)
-                .on_input(Message::RepoPathChanged)
-                .width(Length::Fill),
-            button("Connect")
+            pick_list(repo_options, state.selected_repo.clone(), Message::RepoSelected)
+                .placeholder("select repository..."),
+            button("View Graph")
                 .on_press(Message::Connect)
                 .padding([6, 16]),
         ]
@@ -129,13 +123,13 @@ fn view(state: &AppState) -> Element<'_, Message> {
 
     let status = match &state.connection {
         state::ConnectionState::Disconnected => "Disconnected".to_string(),
-        state::ConnectionState::Connecting => "Connecting...".to_string(),
-        state::ConnectionState::Fetching => "Fetching git log...".to_string(),
-        state::ConnectionState::Connected { host, repo_path } => {
+        state::ConnectionState::LoadingRepos => "Loading repositories...".to_string(),
+        state::ConnectionState::Fetching => "Fetching git graph...".to_string(),
+        state::ConnectionState::Connected { api_url, repo_id } => {
             format!(
-                "Connected: {}:{} ({} commits)",
-                host,
-                repo_path,
+                "Connected: {} / {} ({} commits)",
+                api_url,
+                repo_id,
                 state.commits.len()
             )
         }

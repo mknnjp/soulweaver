@@ -1,24 +1,21 @@
-use crate::graph::{CommitNode, GitRef};
+use shared::{CommitNode, GitRef, RepoInfo};
 
 #[derive(Debug, Clone, PartialEq, Default)]
-#[allow(dead_code)]
 pub enum ConnectionState {
     #[default]
     Disconnected,
-    Connecting,
+    LoadingRepos,
     Fetching,
-    Connected { host: String, repo_path: String },
+    Connected { api_url: String, repo_id: String },
     Error(String),
 }
 
 #[derive(Default)]
 #[allow(dead_code)]
 pub struct AppState {
-    pub host_input: String,
-    pub port_input: String,
-    pub user_input: String,
-    pub key_path_input: String,
-    pub repo_path_input: String,
+    pub api_url_input: String,
+    pub repos: Vec<RepoInfo>,
+    pub selected_repo: Option<String>,
     pub connection: ConnectionState,
     pub commits: Vec<CommitNode>,
     pub refs: Vec<GitRef>,
