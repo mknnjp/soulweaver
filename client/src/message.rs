@@ -1,13 +1,12 @@
-use crate::graph::{CommitNode, GitRef};
+use shared::{CommitNode, GitRef, RepoInfo};
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum Message {
-    HostChanged(String),
-    PortChanged(String),
-    UserChanged(String),
-    KeyPathChanged(String),
-    RepoPathChanged(String),
+    ApiUrlChanged(String),
+    LoadRepos,
+    ReposFetched(Vec<RepoInfo>),
+    RepoSelected(String),
     Connect,
     FetchStarted,
     FetchProgress(usize),
